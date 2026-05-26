@@ -50,7 +50,8 @@ CONFIG = {
     "val_split":        0.15,
 
     # Целевое кол-во негативов из публичных датасетов
-    "target_public":    800,
+    # Увеличено для лучшего баланса (15-18% негативов)
+    "target_public":    2500,
 }
 
 # Публичные датасеты фонов на Roboflow Universe (формат YOLOv8, открытые)
@@ -198,7 +199,7 @@ def mine_from_video(source_path: Path, model, device: str,
                         verbose=False, device=device)
         has_fp = False
         for r in results:
-            if r.boxes is None: continue
+            if len(r.boxes) == 0: continue
             for box, cf in zip(r.boxes.xyxy.cpu().numpy(),
                                r.boxes.conf.cpu().numpy()):
                 if is_false_positive(box.tolist(), h, w, float(cf)):
@@ -258,7 +259,7 @@ def mine_manual(source_path: Path, model, device: str,
         results = model(frame, conf=CONFIG["conf_threshold"],
                         verbose=False, device=device)
         for r in results:
-            if r.boxes is None:
+            if len(r.boxes) == 0:
                 continue
             for box, cf in zip(r.boxes.xyxy.cpu().numpy(),
                                 r.boxes.conf.cpu().numpy()):
@@ -680,21 +681,22 @@ def main():
         total_saved += n
         step += 1
 
-        # 2. COCO val2017 — люди, улицы, здания (300 фото)
-        print(f"\n[{step}/{total_steps}] COCO val2017 — городские сцены (300 фото)...")
-        n = download_coco_val(out_dir, target=300, counter=counter)
+        # 2. COCO val2017 — люди, улицы, здания (800 фото)
+        # Увеличиваем долю людей для борьбы с FP на персонал
+        print(f"\n[{step}/{total_steps}] COCO val2017 — городские сцены и ЛЮДИ (800 фото)...")
+        n = download_coco_val(out_dir, target=800, counter=counter)
         total_saved += n
         step += 1
 
-        # 3. COCO val2017 прямые ссылки (~300 фото)
+        # 3. COCO val2017 прямые ссылки (~800 фото)
         print(f"\n[{step}/{total_steps}] COCO val2017 direct — люди, здания, улицы...")
-        n = download_coco_val_direct(out_dir, target=300, counter=counter)
+        n = download_coco_val_direct(out_dir, target=800, counter=counter)
         total_saved += n
         step += 1
 
-        # 4. Ещё один блок COCO val для разнообразия (~200 фото)
+        # 4. Ещё один блок COCO val для разнообразия (~500 фото)
         print(f"\n[{step}/{total_steps}] COCO val2017 — дополнительные сцены...")
-        n = download_coco_val_direct(out_dir, target=200, counter=counter)
+        n = download_coco_val_direct(out_dir, target=500, counter=counter)
         total_saved += n
         step += 1
 

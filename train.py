@@ -60,7 +60,7 @@ TRAIN_CONFIG = {
 
     "epochs":        60,
     "imgsz":         1280,    # было 640 — вдвое больше, дрон занимает больше пикселей
-    "batch":         8,       # уменьшен из-за 1280px (больше памяти GPU)
+    "batch":         -1,      # Авто-батч для безопасности 4GB VRAM (находит максимум)
     "lr0":           0.001,
     "lrf":           0.0001,
     "cos_lr":        True,    # косинусный scheduler — лучше обобщение
@@ -75,19 +75,16 @@ TRAIN_CONFIG = {
     "mosaic":        1.0,
     "mixup":         0.1,
     "copy_paste":    0.3,     # вставка дронов на разные фоны — −FP
+    "label_smoothing": 0.1,    # помогает при нечеткой разметке и шуме
+    "overlap_mask":  True,    # улучшает точность при наложении объектов
     "device":        "cuda" if torch.cuda.is_available() else "cpu",
     "workers":       4,
     "project":       "runs/train",
-
-    # Продвинутые аугментации (Albumentations)
-    # Помогают при разном освещении и плохой погоде
-    "albumentations": {
-        "blur":        0.1,  # вероятность
-        "clahe":       0.1,
-        "noise":       0.1,
-        "weather":     0.1,  # Rain, Fog, Snow (имитация)
-    }
 }
+
+# YOLOv8 автоматически использует Albumentations (Blur, CLAHE, Noise и др.),
+# если пакет установлен в окружении. Настройка вероятностей по умолчанию
+# оптимальна для большинства сценариев БПЛА.
 
 # Конфиг OverfitGuard — в overfit_guard.py (GUARD_CONFIG)
 
@@ -342,7 +339,16 @@ def distill(teacher_model: str, unlabeled_dir: str, output_dir: str, imgsz: int 
     """
     print(f"\n[DISTILL] Учитель: {teacher_model} -> {unlabeled_dir}")
     teacher = YOLO(teacher_model)
-    results = teacher.predict(source=unlabeled_dir, imgsz=imgsz, save_txt=True, conf=0.5)
+    out_path = Path(output_dir)
+    results = teacher.predict(
+        source=unlabeled_dir,
+        imgsz=imgsz,
+        save_txt=True,
+        conf=0.5,
+        project=str(out_path.parent),
+        name=out_path.name,
+        exist_ok=True
+    )
     print(f"[DISTILL] Разметка завершена. Псевдо-лейблы сохранены в {output_dir}")
 
 
@@ -386,7 +392,25 @@ def train(model_name: str, reset_registry: bool = False, do_tune: bool = False):
 
     print(f"\n[РЕЕСТР] Всего изображений : {total} (из {len(TRAIN_CONFIG['datasets'])} датасетов)")
     print(f"[РЕЕСТР] Новых             : {new_n}")
-    print(f"[РЕЕСТР] Уже виденных      : {total - new_n}\n")
+    print(f"[РЕЕСТР] Уже виденных      : {total - new_n}")
+
+    # Проверка баланса датасета (негативы vs позитивы)
+    # Идеально: ~10-15% негативов для стабильной точности
+    negatives = 0
+    for ds in TRAIN_CONFIG["datasets"]:
+        if "hard_negatives" in ds.get("train", ""):
+            p = Path(ds["train"])
+            if p.exists():
+                negatives += len(list(p.glob("*.jpg")))
+
+    if total > 0:
+        neg_ratio = negatives / total
+        print(f"[РЕЕСТР] Доля негативов    : {neg_ratio*100:.1f}%")
+        if neg_ratio < 0.10:
+            print(f"[⚠] МАЛО НЕГАТИВОВ ({neg_ratio*100:.1f}%). Рекомендуется ≥ 10% для борьбы с FP.")
+        elif neg_ratio > 0.25:
+            print(f"[!] МНОГО НЕГАТИВОВ ({neg_ratio*100:.1f}%). Возможна деградация Recall.")
+    print()
 
     if new_n == 0 and total == 0:
         print("[!] Изображения не найдены. Проверьте пути в TRAIN_CONFIG['splits'].")
@@ -432,6 +456,8 @@ def train(model_name: str, reset_registry: bool = False, do_tune: bool = False):
         device       = TRAIN_CONFIG["device"],
         workers      = TRAIN_CONFIG["workers"],
         project      = TRAIN_CONFIG["project"],
+        label_smoothing = TRAIN_CONFIG.get("label_smoothing", 0.0),
+        overlap_mask = TRAIN_CONFIG.get("overlap_mask", True),
         name         = model_name,
         exist_ok     = True,
         pretrained   = True,

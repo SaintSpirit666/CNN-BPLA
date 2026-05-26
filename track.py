@@ -181,6 +181,7 @@ class StandardTracker:
             device  = self.device,
             verbose = False,
             augment = self.augment,
+            rect    = True,  # ускоряет инференс и может помочь с мелкими объектами
         )
 
         detections = []
@@ -216,21 +217,31 @@ class StandardTracker:
                 detections.append({"id": int(tid), "box": box.tolist(),
                                     "conf": float(cf)})
 
-        # Интерполяция потерянных треков
+        # Улучшенная интерполяция потерянных треков для мелких БПЛА
         current = {d["id"] for d in detections}
         for tid, cached in list(self.last_dets.items()):
             if tid not in current and cached["ttl"] > 0:
                 box = cached["box"]
                 x1,y1,x2,y2 = map(int,box)
-                color = get_color(tid)
-                cv2.rectangle(annotated,(x1,y1),(x2,y2),color,1)
-                cv2.putText(annotated, f"UAV #{tid} ?",
+
+                # Если объект был мелким (< 20px), даем больше TTL для поиска
+                w, h = x2-x1, y2-y1
+                is_small = max(w, h) < 20
+
+                color = (150, 150, 150) # серый для интерполяции
+                cv2.rectangle(annotated,(x1,y1),(x2,y2),color,1, cv2.LINE_AA)
+                cv2.putText(annotated, f"LOST #{tid}",
                             (x1+2, max(10, y1-4)),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.45, (180,180,180), 1)
-                cached["ttl"] -= 1
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.4, color, 1)
+
+                # Уменьшаем TTL. Мелкие объекты ищем дольше (т.к. они чаще мерцают)
+                cached["ttl"] -= 0.5 if is_small else 1.0
 
         for d in detections:
-            self.last_dets[d["id"]] = {"box": d["box"], "ttl": 8}
+            # Обновляем кэш. Для мелких объектов ставим базовый TTL выше.
+            box = d["box"]
+            is_small = max(box[2]-box[0], box[3]-box[1]) < 20
+            self.last_dets[d["id"]] = {"box": d["box"], "ttl": 15 if is_small else 8}
 
         return annotated, detections
 
