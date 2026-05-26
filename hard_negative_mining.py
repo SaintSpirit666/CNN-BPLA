@@ -129,13 +129,29 @@ COCO_VAL_IDS = [
 
 IMG_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 
-def is_false_positive(box, frame_h, frame_w):
+def is_false_positive(box, frame_h, frame_w, conf=1.0):
+    """
+    Улучшенная логика определения ложных срабатываний.
+    """
     x1, y1, x2, y2 = box
     w = x2 - x1
     h = y2 - y1
+
+    # 1. Слишком большие объекты (не дроны)
     area_ratio = (w * h) / (frame_w * frame_h)
-    aspect     = max(w, h) / (min(w, h) + 1e-6)
-    return area_ratio > CONFIG["max_area_ratio"] or aspect > CONFIG["max_aspect_ratio"]
+    if area_ratio > CONFIG["max_area_ratio"]:
+        return True
+
+    # 2. Неестественные пропорции (высокие столбы, длинные провода)
+    aspect = max(w, h) / (min(w, h) + 1e-6)
+    if aspect > CONFIG["max_aspect_ratio"]:
+        return True
+
+    # 3. Очень мелкие шумы с низкой уверенностью
+    if max(w, h) < 10 and conf < 0.4:
+        return True
+
+    return False
 
 
 def save_negative(frame, out_img: Path, out_lbl: Path, name: str):
@@ -180,11 +196,14 @@ def mine_from_video(source_path: Path, model, device: str,
         h, w = frame.shape[:2]
         results = model(frame, conf=CONFIG["conf_threshold"],
                         verbose=False, device=device)
-        has_fp = any(
-            is_false_positive(box.tolist(), h, w)
-            for r in results if r.boxes is not None
-            for box in r.boxes.xyxy.cpu().numpy()
-        )
+        has_fp = False
+        for r in results:
+            if r.boxes is None: continue
+            for box, cf in zip(r.boxes.xyxy.cpu().numpy(),
+                               r.boxes.conf.cpu().numpy()):
+                if is_false_positive(box.tolist(), h, w, float(cf)):
+                    has_fp = True
+                    break
         if has_fp:
             is_val = random.random() < CONFIG["val_split"]
             oi = out_img_val if is_val else out_img_train
@@ -243,7 +262,7 @@ def mine_manual(source_path: Path, model, device: str,
                 continue
             for box, cf in zip(r.boxes.xyxy.cpu().numpy(),
                                 r.boxes.conf.cpu().numpy()):
-                fp = is_false_positive(box.tolist(), *frame.shape[:2])
+                fp = is_false_positive(box.tolist(), *frame.shape[:2], float(cf))
                 color = (0, 0, 255) if fp else (0, 255, 0)
                 x1, y1, x2, y2 = map(int, box)
                 cv2.rectangle(display, (x1, y1), (x2, y2), color, 2)

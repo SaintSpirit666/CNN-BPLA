@@ -43,10 +43,11 @@ FILTER_CONFIG = {
 
     # Минимальная сторона bbox в пикселях
     # При 1280px дрон на горизонте — ~10-15px
-    "min_box_px":       10,
+    "min_box_px":       5,
 
     # Минимальная уверенность (второй барьер после conf модели)
-    "min_conf":         0.25,
+    # Для 95% точности лучше держать повыше, чтобы избежать FP
+    "min_conf":         0.45,
 }
 
 
@@ -156,16 +157,17 @@ def is_valid_detection(
 # ══════════════════════════════════════════════════════════════════════════════
 
 class StandardTracker:
-    def __init__(self, weights, conf, iou, device, trail_len, tracker_cfg):
+    def __init__(self, weights, conf, iou, device, trail_len, tracker_cfg, augment=False):
         self.conf      = conf
         self.iou       = iou
         self.device    = device
         self.trail_len = trail_len
         self.tracker   = tracker_cfg
+        self.augment   = augment
         self.trails    = defaultdict(list)
         self.last_dets = {}  # для интерполяции пропущенных кадров
 
-        print(f"[INFO] Режим: стандартный | модель: {weights} | {device}")
+        print(f"[INFO] Режим: стандартный | модель: {weights} | {device} | TTA: {augment}")
         self.model = YOLO(weights)
 
     def process(self, frame: np.ndarray) -> tuple[np.ndarray, list]:
@@ -178,6 +180,7 @@ class StandardTracker:
             tracker = self.tracker,
             device  = self.device,
             verbose = False,
+            augment = self.augment,
         )
 
         detections = []
@@ -419,6 +422,7 @@ def parse_args():
     p.add_argument("--output",     default="output_tracked.mp4")
     p.add_argument("--tracker",    default="botsort.yaml")
     p.add_argument("--no-show",    action="store_true")
+    p.add_argument("--tta",        action="store_true", help="Включить TTA для повышения точности")
 
     # SAHI
     p.add_argument("--sahi",       action="store_true",
@@ -453,6 +457,7 @@ if __name__ == "__main__":
             device      = dev,
             trail_len   = args.trail,
             tracker_cfg = args.tracker,
+            augment     = args.tta,
         )
 
     run(tracker, src, args.output, show=not args.no_show)
