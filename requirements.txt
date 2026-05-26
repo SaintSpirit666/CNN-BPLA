@@ -1,0 +1,11 @@
+# Основные зависимости
+ultralytics>=8.2.0      # YOLOv8 + встроенный ByteTrack
+roboflow>=1.1.0         # скачивание датасета (опционально)
+opencv-python>=4.9.0    # обработка видео
+torch>=2.0.0            # PyTorch (CPU или CUDA)
+torchvision>=0.15.0
+numpy>=1.24.0
+
+# Дополнительно (для evaluate.py)
+matplotlib>=3.7.0
+seaborn>=0.12.0
