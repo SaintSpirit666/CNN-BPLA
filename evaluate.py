@@ -11,11 +11,17 @@ from pathlib import Path
 from ultralytics import YOLO
 
 
-def evaluate(weights: str, data: str, imgsz: int = 640, conf: float = 0.3):
+def evaluate(weights: str, data: str, imgsz: int = 640, conf: float = 0.3, tta: bool = False):
     model = YOLO(weights)
 
-    print(f"\n[INFO] Оценка модели: {weights}")
-    metrics = model.val(data=data, imgsz=imgsz, conf=conf, verbose=True)
+    print(f"\n[INFO] Оценка модели: {weights} {'(TTA включен)' if tta else ''}")
+    metrics = model.val(
+        data=data,
+        imgsz=imgsz,
+        conf=conf,
+        verbose=True,
+        tta=tta  # Test-Time Augmentation
+    )
 
     report = {
         "weights":      weights,
@@ -79,12 +85,14 @@ if __name__ == "__main__":
                    help="Путь к весам best.pt")
     p.add_argument("--data",    type=str,
                    default="datasets/drone/data.yaml")
-    p.add_argument("--imgsz",   type=int, default=640)
+    p.add_argument("--imgsz",   type=int, default=1280)
     p.add_argument("--conf",    type=float, default=0.3)
+    p.add_argument("--tta",     action="store_true",
+                   help="Включить Test-Time Augmentation (+2-3%% к mAP)")
     p.add_argument("--speed",   action="store_true",
                    help="Замерить скорость инференса")
     args = p.parse_args()
 
-    evaluate(args.weights, args.data, args.imgsz, args.conf)
+    evaluate(args.weights, args.data, args.imgsz, args.conf, args.tta)
     if args.speed:
         benchmark_speed(args.weights, args.imgsz)

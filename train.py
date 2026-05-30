@@ -14,6 +14,12 @@ import torch, yaml
 from ultralytics import YOLO
 from overfit_guard import SmartOverfitGuard, GUARD_CONFIG
 
+try:
+    import albumentations as A
+    ALBUMENTATIONS_AVAILABLE = True
+except ImportError:
+    ALBUMENTATIONS_AVAILABLE = False
+
 
 # ══════════════════════════════════════════════════════════════════════════════
 # КОНФИГУРАЦИЯ — меняйте только здесь
@@ -21,6 +27,7 @@ from overfit_guard import SmartOverfitGuard, GUARD_CONFIG
 
 TRAIN_CONFIG = {
     # Веса: "yolov8n.pt" для старта, или путь к best.pt для дообучения
+    # Для точности 95% рекомендуется использовать P6 модели (напр. yolov8s-p6.yaml)
     "base_model":   "yolov8n.pt",
 
     # ── Датасеты — можно указать несколько, все перемешаются ──────────────────
@@ -53,7 +60,7 @@ TRAIN_CONFIG = {
 
     "epochs":        60,
     "imgsz":         1280,    # было 640 — вдвое больше, дрон занимает больше пикселей
-    "batch":         8,       # уменьшен из-за 1280px (больше памяти GPU)
+    "batch":         -1,      # Авто-батч для безопасности 4GB VRAM (находит максимум)
     "lr0":           0.001,
     "lrf":           0.0001,
     "cos_lr":        True,    # косинусный scheduler — лучше обобщение
@@ -68,10 +75,16 @@ TRAIN_CONFIG = {
     "mosaic":        1.0,
     "mixup":         0.1,
     "copy_paste":    0.3,     # вставка дронов на разные фоны — −FP
+    "label_smoothing": 0.1,    # помогает при нечеткой разметке и шуме
+    "overlap_mask":  True,    # улучшает точность при наложении объектов
     "device":        "cuda" if torch.cuda.is_available() else "cpu",
     "workers":       4,
     "project":       "runs/train",
 }
+
+# YOLOv8 автоматически использует Albumentations (Blur, CLAHE, Noise и др.),
+# если пакет установлен в окружении. Настройка вероятностей по умолчанию
+# оптимальна для большинства сценариев БПЛА.
 
 # Конфиг OverfitGuard — в overfit_guard.py (GUARD_CONFIG)
 
@@ -315,7 +328,52 @@ class ProgressiveUnfreeze:
 # ОСНОВНАЯ ФУНКЦИЯ
 # ══════════════════════════════════════════════════════════════════════════════
 
-def train(model_name: str, reset_registry: bool = False):
+# YOLOv8 автоматически использует Albumentations, если они установлены.
+# Мы можем настроить их через файл настроек или переопределив Trainer,
+# но для стандартного использования достаточно их наличия в окружении.
+
+
+def distill(teacher_model: str, unlabeled_dir: str, output_dir: str, imgsz: int = 1280):
+    """
+    Distillation Helper: Использование "учителя" для разметки новых данных.
+    """
+    print(f"\n[DISTILL] Учитель: {teacher_model} -> {unlabeled_dir}")
+    teacher = YOLO(teacher_model)
+    out_path = Path(output_dir)
+    results = teacher.predict(
+        source=unlabeled_dir,
+        imgsz=imgsz,
+        save_txt=True,
+        conf=0.5,
+        project=str(out_path.parent),
+        name=out_path.name,
+        exist_ok=True
+    )
+    print(f"[DISTILL] Разметка завершена. Псевдо-лейблы сохранены в {output_dir}")
+
+
+def tune(model_name: str, data_yaml: str):
+    """
+    Запуск эволюции гиперпараметров (Genetic Algorithm).
+    Помогает найти идеальные коэффициенты для конкретного датасета.
+    """
+    print(f"\n[TUNE] Запуск эволюции гиперпараметров...")
+    model = YOLO(TRAIN_CONFIG["base_model"])
+    model.tune(
+        data   = data_yaml,
+        epochs = 30,         # меньше эпох на итерацию
+        iterations = 50,     # 50 итераций эволюции
+        optimizer = "AdamW",
+        plots  = True,
+        save   = True,
+        val    = True,
+        imgsz  = TRAIN_CONFIG["imgsz"],
+        project = f"{TRAIN_CONFIG['project']}/tune",
+        name   = model_name,
+    )
+
+
+def train(model_name: str, reset_registry: bool = False, do_tune: bool = False):
     print(f"\n{'═'*58}")
     print(f"  Модель    : {model_name}")
     print(f"  Устройство: {TRAIN_CONFIG['device']}")
@@ -334,7 +392,25 @@ def train(model_name: str, reset_registry: bool = False):
 
     print(f"\n[РЕЕСТР] Всего изображений : {total} (из {len(TRAIN_CONFIG['datasets'])} датасетов)")
     print(f"[РЕЕСТР] Новых             : {new_n}")
-    print(f"[РЕЕСТР] Уже виденных      : {total - new_n}\n")
+    print(f"[РЕЕСТР] Уже виденных      : {total - new_n}")
+
+    # Проверка баланса датасета (негативы vs позитивы)
+    # Идеально: ~10-15% негативов для стабильной точности
+    negatives = 0
+    for ds in TRAIN_CONFIG["datasets"]:
+        if "hard_negatives" in ds.get("train", ""):
+            p = Path(ds["train"])
+            if p.exists():
+                negatives += len(list(p.glob("*.jpg")))
+
+    if total > 0:
+        neg_ratio = negatives / total
+        print(f"[РЕЕСТР] Доля негативов    : {neg_ratio*100:.1f}%")
+        if neg_ratio < 0.10:
+            print(f"[⚠] МАЛО НЕГАТИВОВ ({neg_ratio*100:.1f}%). Рекомендуется ≥ 10% для борьбы с FP.")
+        elif neg_ratio > 0.25:
+            print(f"[!] МНОГО НЕГАТИВОВ ({neg_ratio*100:.1f}%). Возможна деградация Recall.")
+    print()
 
     if new_n == 0 and total == 0:
         print("[!] Изображения не найдены. Проверьте пути в TRAIN_CONFIG['splits'].")
@@ -354,6 +430,11 @@ def train(model_name: str, reset_registry: bool = False):
     model    = YOLO(TRAIN_CONFIG["base_model"])
     model.add_callback("on_fit_epoch_end",    guard.on_fit_epoch_end)
     model.add_callback("on_train_epoch_start", unfreezer.on_train_epoch_start)
+
+    if do_tune:
+        tune(model_name, data_yaml)
+        # После тюнинга можно либо выйти, либо продолжить с лучшими гиперпараметрами
+        print("\n[TUNE] Тюнинг завершен. Результаты в папке runs/train/tune.")
 
     # Обучение
     results = model.train(
@@ -375,6 +456,8 @@ def train(model_name: str, reset_registry: bool = False):
         device       = TRAIN_CONFIG["device"],
         workers      = TRAIN_CONFIG["workers"],
         project      = TRAIN_CONFIG["project"],
+        label_smoothing = TRAIN_CONFIG.get("label_smoothing", 0.0),
+        overlap_mask = TRAIN_CONFIG.get("overlap_mask", True),
         name         = model_name,
         exist_ok     = True,
         pretrained   = True,
@@ -428,9 +511,27 @@ def train(model_name: str, reset_registry: bool = False):
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description="YOLOv8 — обучение с защитой от переобучения")
     p.add_argument("--name",           type=str, default=None)
+    p.add_argument("--tune",           action="store_true", help="Запустить тюнинг гиперпараметров")
+    p.add_argument("--distill",        action="store_true", help="Запустить дистилляцию (разметку учителем)")
+    p.add_argument("--teacher",        type=str, default=None, help="Путь к модели-учителю")
+    p.add_argument("--unlabeled",      type=str, default=None, help="Путь к неразмеченным данным")
+    p.add_argument("--weights",        type=str, default=None, help="Путь к весам (.pt)")
+    p.add_argument("--data",           type=str, default=None, help="Путь к data.yaml")
+    p.add_argument("--imgsz",          type=int, default=None, help="Размер изображения")
+    p.add_argument("--epochs",         type=int, default=None)
+    p.add_argument("--batch",          type=int, default=None)
     p.add_argument("--reset-registry", action="store_true")
     p.add_argument("--list-runs",      action="store_true")
     args = p.parse_args()
+
+    # Переопределение конфига из CLI
+    if args.weights: TRAIN_CONFIG["base_model"] = args.weights
+    if args.imgsz:   TRAIN_CONFIG["imgsz"]      = args.imgsz
+    if args.epochs:  TRAIN_CONFIG["epochs"]     = args.epochs
+    if args.batch:   TRAIN_CONFIG["batch"]      = args.batch
+    if args.data:
+        # Если передан один data.yaml, подменяем список датасетов
+        TRAIN_CONFIG["datasets"] = [{"data_yaml": args.data}]
 
     name = make_name(args.name)
 
@@ -441,5 +542,11 @@ if __name__ == "__main__":
         for i, r in enumerate(runs, 1):
             print(f"  [{i}] {r['date']}  новых={r['new_images']}  "
                   f"всего={r['total_seen']}  стоп={r['stopped_early']}")
+    elif args.distill:
+        if not args.teacher or not args.unlabeled:
+            print("[!] Для дистилляции укажите --teacher и --unlabeled")
+        else:
+            out = f"datasets/distilled_{datetime.date.today().strftime('%Y%m%d')}"
+            distill(args.teacher, args.unlabeled, out, imgsz=args.imgsz or 1280)
     else:
-        train(name, reset_registry=args.reset_registry)
+        train(name, reset_registry=args.reset_registry, do_tune=args.tune)
